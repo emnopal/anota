@@ -695,7 +695,7 @@ final class Workspace {
         guard let b = active else { return }
         let a = NSAlert()
         a.messageText = "Go to Line"
-        a.informativeText = "Line 1–\(b.lines.lineCount), optionally line:column"
+        a.informativeText = "Line 1 to \(b.lines.lineCount), optionally line:column"
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
         field.placeholderString = "\(b.caretLine)"
         a.accessoryView = field

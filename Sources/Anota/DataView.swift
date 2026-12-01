@@ -14,13 +14,13 @@ struct DataView: View {
             toolbar
             Divider()
             HSplitView {
-                if model.showSchema { SchemaPanel(model: model, language: buffer.language).frame(minWidth: 160, idealWidth: 220, maxWidth: 360) }
-                main.frame(minWidth: 300)
+                if model.showSchema { SchemaPanel(model: model, language: buffer.language).frame(minWidth: 160, idealWidth: 200, maxWidth: 260) }
+                main.frame(minWidth: 300).layoutPriority(1)
             }
             Divider()
             footer
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(Theme.surfaceColor)
         .task(id: buffer.revision) { model.workspace = ws; await model.load(buffer) }
         .onDisappear { model.cancel() }
     }
@@ -28,8 +28,8 @@ struct DataView: View {
     @ViewBuilder private var main: some View {
         if model.showSQL {
             VSplitView {
-                sqlBox.frame(minHeight: 70, idealHeight: 130)
-                content.frame(minHeight: 120)
+                sqlBox.frame(minHeight: 70, idealHeight: 120, maxHeight: 260)
+                content.frame(minHeight: 140).layoutPriority(1)
             }
         } else {
             content
@@ -51,11 +51,12 @@ struct DataView: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Toggle(isOn: $model.showSchema) { Image(systemName: "sidebar.left") }
+            Toggle(isOn: $model.showSchema) { Label("Schema", systemImage: "sidebar.left").labelStyle(.iconOnly) }
                 .help(buffer.language == .sqlite ? "Schema: tables, columns, indexes" : "Columns and types")
             sourcePicker
-            Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary)
-            TextField("Filter rows", text: $model.filter).textFieldStyle(.plain).frame(minWidth: 80)
+            TextField("Filter rows", text: $model.filter)
+                .textFieldStyle(.roundedBorder)
+                .frame(minWidth: 90, idealWidth: 170, maxWidth: 220)
             if let t = model.shown, !t.columns.isEmpty, !(buffer.language == .jsonl && model.jsonlRaw) {
                 Picker("Column", selection: $model.filterColumn) {
                     Text("All columns").tag(Int?.none)
@@ -66,11 +67,11 @@ struct DataView: View {
             }
             Spacer()
             if buffer.language == .jsonl {
-                Picker("Show", selection: $model.jsonlRaw) {
+                Picker("Format", selection: $model.jsonlRaw) {
                     Text("Table").tag(false)
                     Text("Raw").tag(true)
                 }
-                .pickerStyle(.segmented).fixedSize().help("Table of keys, or each record as formatted JSON")
+                .pickerStyle(.segmented).labelsHidden().fixedSize().help("Table of keys, or each record as formatted JSON")
             }
             if [.csv, .tsv, .excel].contains(buffer.language), model.result == nil {
                 Toggle("Header row", isOn: Binding(get: { model.shown?.hasHeaderRow ?? false }, set: { _ in model.toggleHeader() }))
@@ -84,7 +85,7 @@ struct DataView: View {
                 Button("Export as JSON…") { model.export(.json, name: buffer.name) }
                 Divider()
                 Button("Copy All as TSV") { model.copyAll() }
-            } label: { Image(systemName: "square.and.arrow.up") }
+            } label: { Label("Export", systemImage: "square.and.arrow.up").labelStyle(.iconOnly) }
                 .menuIndicator(.hidden).fixedSize().help("Export the rows shown (filter applies)")
                 .disabled(!model.canExport)
             Toggle(isOn: $model.showSQL) { Label("SQL", systemImage: "terminal") }
@@ -119,7 +120,8 @@ struct DataView: View {
     private var sqlBox: some View {
         VStack(spacing: 0) {
             EditorView(buffer: model.sqlBuffer(for: buffer), wrap: true, reveal: model.sqlBuffer(for: buffer).reveal) {}
-            HStack {
+            Divider()
+            HStack(spacing: 8) {
                 if let e = model.error {
                     Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).lineLimit(2).textSelection(.enabled)
                 } else {
@@ -132,13 +134,15 @@ struct DataView: View {
                     ForEach(model.history, id: \.self) { q in
                         Button(q.count > 80 ? String(q.prefix(80)) + "…" : q) { model.setSQL(q) }
                     }
-                } label: { Image(systemName: "clock.arrow.circlepath") }
+                } label: { Label("Query History", systemImage: "clock.arrow.circlepath").labelStyle(.iconOnly) }
                     .menuIndicator(.hidden).fixedSize().help("Query history")
-                Button("Run") { model.run(buffer) }.help("Run (⌘↩ in the SQL box)")
+                Button("Run") { model.run(buffer) }.buttonStyle(.borderedProminent).help("Run (⌘↩ in the SQL box)")
             }
+            .controlSize(.small)
             .font(.caption)
             .padding(.horizontal, 10)
-            .padding(.vertical, 4)
+            .padding(.vertical, 5)
+            .background(.bar)
         }
     }
 
@@ -148,14 +152,14 @@ struct DataView: View {
 
     @ViewBuilder private var grid: some View {
         if let t = model.shown {
-            let version = model.version, filter = model.filter, column = model.filterColumn
-            DataGrid(table: t, version: version, filter: filter, filterColumn: column, ordered: {
+            let version = model.version, filter = model.filter, column = model.filterColumn, theme = EditorSettings.shared.theme
+            DataGrid(table: t, version: version, filter: filter, filterColumn: column, theme: theme, ordered: {
                 model.acceptDisplayed($0, table: t, version: version, filter: filter, column: column)
             })
         } else if let e = model.loadError {
             ContentUnavailableView("Can't read \(buffer.language.displayName)", systemImage: "exclamationmark.triangle", description: Text(e))
         } else {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView("Loading \(buffer.language.displayName)…").frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -172,7 +176,6 @@ struct DataView: View {
                 if let w = t.warnings.first { Text(w).foregroundStyle(.orange).help(t.warnings.joined(separator: "\n")) }
             }
             Spacer()
-            if buffer.language.isBinaryData { Text("Read-only").foregroundStyle(.secondary) }
         }
         .font(.caption)
         .padding(.horizontal, 12)
@@ -238,6 +241,7 @@ struct RawRecords: View {
     let revision: Int
     let showLine: (Int) -> Void
     @State private var lines: [(n: Int, text: String)] = []
+    @State private var shown: [(n: Int, text: String)] = []
 
     var body: some View {
         ScrollView {
@@ -257,18 +261,27 @@ struct RawRecords: View {
             }
         }
         .task(id: revision) {
-            let t = text
-            lines = await Task.detached {
+            let t = text, f = filter.trimmingCharacters(in: .whitespaces)
+            let parsed = await Task.detached {
                 t.split(separator: "\n", omittingEmptySubsequences: false).enumerated()
                     .filter { !$0.element.trimmingCharacters(in: .whitespaces).isEmpty }
                     .map { (n: $0.offset + 1, text: String($0.element)) }
             }.value
+            guard !Task.isCancelled else { return }
+            lines = parsed
+            shown = f.isEmpty ? parsed : parsed.filter { $0.text.range(of: f, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
         }
-    }
-
-    private var shown: [(n: Int, text: String)] {
-        let f = filter.trimmingCharacters(in: .whitespaces)
-        return f.isEmpty ? lines : lines.filter { $0.text.range(of: f, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        .task(id: filter) {
+            let f = filter.trimmingCharacters(in: .whitespaces), all = lines
+            if f.isEmpty { shown = all; return }
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            let filtered = await Task.detached {
+                all.filter { $0.text.range(of: f, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+            }.value
+            guard !Task.isCancelled else { return }
+            shown = filtered
+        }
     }
 }
 
@@ -276,27 +289,31 @@ private struct RawRecord: View {
     private static let json = Highlighter(.json)  // one parser + compiled query, reused for every record
     let n: Int
     let text: String
+    @State private var cached: (text: String, theme: String, out: AttributedString)?
 
     var body: some View {
+        let theme = EditorSettings.shared.theme
+        let rendered = (cached?.text == text && cached?.theme == theme) ? cached!.out : Self.render(text)
         HStack(alignment: .top, spacing: 10) {
             Text("\(n)").foregroundStyle(.tertiary).frame(minWidth: 36, alignment: .trailing)
-            Text(pretty).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            Text(rendered).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.system(size: 12, design: .monospaced))
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .contentShape(Rectangle())
+        .onAppear { if cached?.text != text || cached?.theme != theme { cached = (text, theme, rendered) } }
     }
 
-    private var pretty: AttributedString {
+    private static func render(_ text: String) -> AttributedString {
         guard let node = try? JSON.parse(text) else {
             var a = AttributedString(text + "    ← invalid JSON")
-            a.foregroundColor = .red
+            a.foregroundColor = Color(nsColor: Theme.color(.error))
             return a
         }
         let s = JSON.format(node)
         var a = AttributedString(s)
-        for t in Self.json.tokens(in: s) {
+        for t in json.tokens(in: s) {
             guard let r = Range(t.range, in: s), let ar = Range(r, in: a) else { continue }
             a[ar].foregroundColor = Color(nsColor: Theme.color(t.token))
         }
@@ -564,6 +581,7 @@ struct DataGrid: NSViewRepresentable {
     let version: Int
     let filter: String
     var filterColumn: Int? = nil
+    var theme = "System"
     var ordered: ([Int]?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -592,6 +610,9 @@ struct DataGrid: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        scroll.appearance = Theme.appearance
+        scroll.backgroundColor = Theme.backgroundColor
+        context.coordinator.tableView?.backgroundColor = Theme.backgroundColor
         context.coordinator.ordered = ordered
         context.coordinator.update(table: table, version: version, filter: filter, column: filterColumn)
     }
@@ -636,7 +657,7 @@ struct DataGrid: NSViewRepresentable {
                 c.sortDescriptorPrototype = NSSortDescriptor(key: "\(i)", ascending: true)
                 let longest = table.rows.prefix(200).map { $0.indices.contains(i) ? ($0[i]?.count ?? 4) : 0 }.max() ?? 0
                 c.width = min(max(CGFloat(max(longest, name.count)) * 7.5 + 16, 50), 420)
-                c.headerToolTip = "\(name) — \(types[i].rawValue)"
+                c.headerToolTip = "\(name) (\(types[i].rawValue))"
                 tv.addTableColumn(c)
             }
         }
@@ -701,9 +722,10 @@ struct DataGrid: NSViewRepresentable {
                 field.toolTip = nil
             } else if let c = Int(col.identifier.rawValue) {
                 let v = value(row: row, column: c)
+                let numeric = v.flatMap(Double.init) != nil
                 field.stringValue = v.map { $0.replacingOccurrences(of: "\n", with: "⏎") } ?? "NULL"
-                field.textColor = v == nil ? .tertiaryLabelColor : (v.flatMap(Double.init) != nil ? .systemPurple : .labelColor)
-                field.alignment = v.flatMap(Double.init) != nil ? .right : .left
+                field.textColor = v == nil ? .tertiaryLabelColor : (numeric ? Theme.color(.number) : .labelColor)
+                field.alignment = numeric ? .right : .left
                 field.toolTip = (v?.count ?? 0) > 40 ? v : nil
             }
             return field
@@ -716,6 +738,12 @@ struct DataGrid: NSViewRepresentable {
 
 final class GridTableView: NSTableView {
     weak var coordinator: DataGrid.Coordinator?
+
+    override func accessibilityRows() -> [any NSAccessibilityRow]? {
+        // Avoid materialising 50K+ AXRow proxies on large datasets when Accessibility clients query the window.
+        guard numberOfRows > 500 else { return super.accessibilityRows() }
+        return super.accessibilityVisibleRows()
+    }
 
     /// Double-click a cell: show its whole value in a popover (selectable; JSON pretty-printed).
     @objc func showFullValue(_ sender: Any?) {

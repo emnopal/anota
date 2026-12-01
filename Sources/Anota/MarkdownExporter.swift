@@ -8,7 +8,7 @@ extension Workspace {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = (b.name as NSString).deletingPathExtension + (pdf ? ".pdf" : ".html")
         guard let url = savePanelURL(panel) else { return }
-        let html = MarkdownHTML.page(b.text)
+        let html = MarkdownHTML.page(b.text, title: b.name)
         if !pdf {
             do { try html.write(to: url, atomically: true, encoding: .utf8); flash("Exported HTML") }
             catch { alert("Can't export HTML", error) }

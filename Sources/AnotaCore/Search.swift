@@ -50,8 +50,8 @@ public struct LineMatch: Sendable, Identifiable, Equatable {
     public let range: NSRange  // in the whole file
     public var captures: [NSRange] = []
 
-    public func replacement(in text: String, options: SearchOptions, template: String) throws -> String {
-        let re = try options.compile()
+    public func replacement(in text: String, options: SearchOptions, template: String, using compiled: NSRegularExpression? = nil) throws -> String {
+        let re = try compiled ?? options.compile()
         var ranges = captures.isEmpty ? [range] : captures
         let match = ranges.withUnsafeMutableBufferPointer {
             NSTextCheckingResult.regularExpressionCheckingResult(ranges: $0.baseAddress!, count: $0.count, regularExpression: re)
@@ -67,9 +67,10 @@ public struct FileMatches: Sendable, Identifiable, Equatable {
     public var text: String = ""
 
     public func replacing(options: SearchOptions, template: String) throws -> String {
+        let re = try options.compile()
         let out = NSMutableString(string: text)
         for match in matches.reversed() {
-            out.replaceCharacters(in: match.range, with: try match.replacement(in: text, options: options, template: template))
+            out.replaceCharacters(in: match.range, with: try match.replacement(in: text, options: options, template: template, using: re))
         }
         return out as String
     }

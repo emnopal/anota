@@ -7,13 +7,15 @@ import WebKit
 struct MarkdownPreview: NSViewRepresentable {
     let buffer: Buffer
     let revision: Int
-    // Capture during body evaluation so scroll-only changes invalidate the representable.
+    // Capture during body evaluation so scroll-only and theme changes invalidate the representable.
     let syncFraction: Double
+    let theme: String
 
     init(buffer: Buffer, revision: Int) {
         self.buffer = buffer
         self.revision = revision
         self.syncFraction = buffer.syncScroll
+        self.theme = EditorSettings.shared.theme
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -36,7 +38,8 @@ struct MarkdownPreview: NSViewRepresentable {
         """
         config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         config.userContentController.add(coordinator, contentWorld: .defaultClient, name: "previewScroll")
-        web.underPageBackgroundColor = .textBackgroundColor
+        web.underPageBackgroundColor = Theme.backgroundColor
+        web.appearance = Theme.appearance
         web.setValue(false, forKey: "drawsBackground")
         return web
     }
@@ -46,7 +49,9 @@ struct MarkdownPreview: NSViewRepresentable {
     }
 
     func update(_ web: WKWebView, coordinator c: Coordinator) {
-        if c.revision == revision, c.buffer === buffer {
+        web.underPageBackgroundColor = Theme.backgroundColor
+        web.appearance = Theme.appearance
+        if c.revision == revision, c.buffer === buffer, c.theme == theme {
             if buffer.viewMode == .split, abs(c.lastSync - syncFraction) > 0.002 {
                 c.lastSync = syncFraction
                 c.applyingSync = true
@@ -54,15 +59,22 @@ struct MarkdownPreview: NSViewRepresentable {
             }
             return
         }
-        c.revision = revision
         let switched = c.buffer !== buffer
+        c.revision = revision
+        c.theme = theme
         c.buffer = buffer
-        let html = MarkdownHTML.page(buffer.text)
+        let html = MarkdownHTML.page(buffer.text, theme: theme, title: buffer.name)
         let base = buffer.url?.deletingLastPathComponent()
-        web.evaluateJavaScript("window.scrollY", in: nil, in: .defaultClient) { y in
-            guard c.revision == revision, c.buffer === buffer else { return }
+        if switched {
             c.pendingLoad = true
-            c.restoreY = switched ? buffer.previewScroll : (try? y.get() as? Double) ?? buffer.previewScroll
+            c.restoreY = buffer.previewScroll
+            web.loadHTMLString(html, baseURL: base)
+            return
+        }
+        web.evaluateJavaScript("window.scrollY", in: nil, in: .defaultClient) { y in
+            guard c.revision == revision, c.buffer === buffer, c.theme == theme else { return }
+            c.pendingLoad = true
+            c.restoreY = (try? y.get() as? Double) ?? buffer.previewScroll
             web.loadHTMLString(html, baseURL: base)
         }
     }
@@ -85,6 +97,7 @@ struct MarkdownPreview: NSViewRepresentable {
             b.workspace?.scheduleSave()
         }
         var revision = -1
+        var theme = ""
         weak var buffer: Buffer?
         var restoreY = 0.0
         var pendingLoad = false

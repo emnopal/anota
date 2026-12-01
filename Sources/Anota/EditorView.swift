@@ -7,6 +7,25 @@ enum Theme {
     static var gutterFont: NSFont { NSFont.monospacedDigitSystemFont(ofSize: max(10, font.pointSize - 2), weight: .regular) }
     static let lineSpacing: CGFloat = 3
 
+    static var appearance: NSAppearance? {
+        let mode = EditorSettings.shared.theme
+        if ["Dark", "Midnight"].contains(mode) { return NSAppearance(named: .darkAqua) }
+        if ["Light", "Solarized"].contains(mode) { return NSAppearance(named: .aqua) }
+        return nil
+    }
+
+    static var backgroundColor: NSColor {
+        switch EditorSettings.shared.theme {
+        case "Solarized": NSColor(srgbRed: 0.99, green: 0.96, blue: 0.89, alpha: 1)
+        case "Midnight": NSColor(srgbRed: 0.07, green: 0.09, blue: 0.15, alpha: 1)
+        case "Light": .white
+        case "Dark": NSColor(srgbRed: 0.118, green: 0.118, blue: 0.118, alpha: 1)
+        default: .textBackgroundColor
+        }
+    }
+
+    static var surfaceColor: Color { Color(nsColor: backgroundColor) }
+
     static var baseAttributes: [NSAttributedString.Key: Any] {
         let p = NSMutableParagraphStyle()
         p.lineSpacing = lineSpacing
@@ -15,24 +34,33 @@ enum Theme {
         return [.font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: p]
     }
 
-    // System colors adapt to light/dark automatically.
-    static func color(_ t: Token) -> NSColor {
-        switch t {
-        case .keyword: .systemPink
-        case .string: .systemRed
-        case .comment: .secondaryLabelColor
-        case .number: .systemPurple
-        case .type: .systemTeal
-        case .key: .systemBlue
-        case .heading: .systemOrange
-        case .link: .linkColor
-        case .emphasis: .systemIndigo
-        case .function: .systemCyan
-        case .error: .systemRed
-        case .warning: .systemOrange
-        case .info: .systemGreen
+    private static func dynamic(_ light: Int, _ dark: Int) -> NSColor {
+        NSColor(name: nil) { app in
+            let hex = app.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                           green: CGFloat((hex >> 8) & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
         }
     }
+
+    // Calibrated WCAG AA (>= 4.5:1) syntax palette across Light, Solarized, Dark, and Midnight.
+    private static let palette: [Token: NSColor] = [
+        .keyword: dynamic(0xAD1457, 0xFF7597),
+        .string: dynamic(0xB3261E, 0xFF8066),
+        .comment: dynamic(0x57606A, 0x9198A1),
+        .number: dynamic(0x6E35B8, 0xC695FF),
+        .type: dynamic(0x006674, 0x56D4DD),
+        .key: dynamic(0x0550AE, 0x6CB6FF),
+        .heading: dynamic(0x9A4700, 0xFFA657),
+        .link: dynamic(0x0960C6, 0x6CB6FF),
+        .emphasis: dynamic(0x3B38B8, 0xA5A6FF),
+        .function: dynamic(0x005D7A, 0x5CD3F8),
+        .error: dynamic(0xB3261E, 0xFF7B72),
+        .warning: dynamic(0x9A4700, 0xFFA657),
+        .info: dynamic(0x1B6E32, 0x56D364),
+    ]
+
+    static func color(_ t: Token) -> NSColor { palette[t] ?? .labelColor }
 }
 
 /// The editor: NSTextView (TextKit 1, so several views can share one NSTextStorage
@@ -200,9 +228,9 @@ final class CodeTextView: NSTextView {
         font = Theme.font
         typingAttributes = Theme.baseAttributes
         textStorage?.addAttributes(Theme.baseAttributes, range: NSRange(location: 0, length: textStorage?.length ?? 0))
-        appearance = settings.theme == "System" ? nil : NSAppearance(named: ["Dark", "Midnight"].contains(settings.theme) ? .darkAqua : .aqua)
-        backgroundColor = settings.theme == "Solarized" ? NSColor(red: 0.99, green: 0.96, blue: 0.89, alpha: 1)
-            : settings.theme == "Midnight" ? NSColor(red: 0.07, green: 0.09, blue: 0.15, alpha: 1) : .textBackgroundColor
+        appearance = Theme.appearance
+        backgroundColor = Theme.backgroundColor
+        enclosingScrollView?.verticalRulerView?.appearance = Theme.appearance
         (enclosingScrollView?.verticalRulerView as? LineNumberRuler)?.textChanged()
     }
 

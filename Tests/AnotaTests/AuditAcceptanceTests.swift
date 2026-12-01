@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 import WebKit
 import AnotaCore
@@ -249,4 +250,66 @@ private func javaScript(_ web: WKWebView, _ expression: String) async throws -> 
     let sorted = gaps.sorted()
     print("Main actor heartbeat during 100K-row grid + 30K-object tree: p50=\(sorted[49])ms p95=\(sorted[94])ms max=\(sorted.last!)ms")
     #expect(sorted[94] < 250)
+}
+
+@Test func allThemesMeetWCAGAAContrast() {
+    func linear(_ c: CGFloat) -> Double {
+        let v = Double(c)
+        return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    }
+    func luminance(_ color: NSColor, dark: Bool) -> Double {
+        var out = 0.0
+        NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+            let s = color.usingColorSpace(.sRGB)!
+            out = 0.2126 * linear(s.redComponent) + 0.7152 * linear(s.greenComponent) + 0.0722 * linear(s.blueComponent)
+        }
+        return out
+    }
+    let saved = EditorSettings.shared.theme
+    defer { EditorSettings.shared.theme = saved }
+    for (theme, dark) in [("Light", false), ("Solarized", false), ("Dark", true), ("Midnight", true)] {
+        EditorSettings.shared.theme = theme
+        let bg = luminance(Theme.backgroundColor, dark: dark)
+        for token in Token.allCases {
+            let fg = luminance(Theme.color(token), dark: dark)
+            let ratio = (max(fg, bg) + 0.05) / (min(fg, bg) + 0.05)
+            #expect(ratio >= 4.5, "\(theme) \(token) contrast \(ratio) < 4.5")
+        }
+    }
+}
+
+@Test func hostedTreeViewerRenders5KObjectsFastAndMultiURLOpensAllFiles() async throws {
+    let dir = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let ws = Workspace(store: SessionStore(dir: dir.appendingPathComponent("session")))
+    let f1 = dir.appendingPathComponent("one.txt"), f2 = dir.appendingPathComponent("two.md")
+    try TextFile(text: "one").write(to: f1)
+    try TextFile(text: "# two").write(to: f2)
+    let registry = WindowWorkspaces()
+    let id = registry.newID()
+    _ = registry.workspace(id)
+    registry.workspaces[id] = ws
+    registry.lastActiveID = id
+    registry.openURLs([dir, f1, f2])
+    #expect(ws.root == FileSearch.canonicalURL(dir))
+    #expect(ws.allBuffers.count == 2)
+
+    let objects = (0..<5_000).map { "{\"id\":\($0),\"name\":\"u\($0)\",\"roles\":[\"admin\",\"viewer\"]}" }.joined(separator: ",")
+    let json = "{\"version\":\"1.0\",\"settings\":{\"theme\":\"dark\"},\"users\":[\(objects)]}"
+    let buffer = Buffer(url: dir.appendingPathComponent("users.json"), text: json)
+    buffer.viewMode = .tree
+    let start = ContinuousClock.now
+    let host = NSHostingView(rootView: TreeViewer(ws: ws, buffer: buffer))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.close() }
+    func tables(_ v: NSView) -> [NSTableView] { (v as? NSTableView).map { [$0] } ?? v.subviews.flatMap(tables) }
+    try await eventually {
+        host.layoutSubtreeIfNeeded()
+        return (tables(host).first?.numberOfRows ?? 0) >= 4
+    }
+    let elapsed = start.duration(to: .now)
+    print("5K-user hosted TreeViewer mount + render: \(elapsed)")
+    #expect(elapsed < .seconds(2))
 }

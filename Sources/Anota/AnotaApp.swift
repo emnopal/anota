@@ -1,5 +1,6 @@
 import AnotaCore
 import AppKit
+import Observation
 import SwiftUI
 
 @main
@@ -8,7 +9,11 @@ struct AnotaApp: App {
     var body: some Scene {
         WindowGroup("Anota", id: "workspace", for: String.self) { $id in
             WorkspaceWindow(restoredID: id)
-        }.restorationBehavior(.disabled)
+        } defaultValue: {
+            WindowWorkspaces.shared.newID()
+        }
+        .handlesExternalEvents(matching: [])
+        .restorationBehavior(.disabled)
         .commands { WindowCommands() }
         Settings { SettingsView() }
     }
@@ -22,17 +27,36 @@ extension FocusedValues {
     }
 }
 
-final class WindowWorkspaces {
+@Observable final class WindowWorkspaces {
     static let shared = WindowWorkspaces()
     var workspaces: [String: Workspace] = [:]
+    var lastActiveID: String?
     private var recoveryIDs = Set<String>()
     private var unclaimedRestoreIDs = Set<String>()
     var quitting = false
     var restored = false
     var pendingNewFile = false
     var pendingOpen = false
+    var pendingURLs: [URL] = []
+    var openWindowAction: (() -> Void)?
     let restoreIDs = UserDefaults.standard.stringArray(forKey: "workspaceWindows") ?? []
     init() { unclaimedRestoreIDs = Set(restoreIDs) }
+
+    var activeWorkspace: Workspace? {
+        if let id = lastActiveID, let ws = workspaces[id] { return ws }
+        return workspaces.values.first
+    }
+
+    func openURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if let ws = activeWorkspace {
+            urls.forEach(ws.open)
+        } else {
+            pendingURLs.append(contentsOf: urls)
+            openWindowAction?()
+        }
+    }
+
     func newID() -> String {
         if workspaces.isEmpty { return (!restored ? restoreIDs.first : recoveryIDs.first) ?? UUID().uuidString }
         return UUID().uuidString
@@ -44,6 +68,7 @@ final class WindowWorkspaces {
         else { recoveryIDs.remove(id) }
         workspaces[id]?.languageServer?.stop()
         workspaces.removeValue(forKey: id)
+        if lastActiveID == id { lastActiveID = workspaces.keys.first }
         persistWindows()
     }
     func workspace(_ id: String) -> Workspace {
@@ -59,6 +84,7 @@ final class WindowWorkspaces {
         recoveryIDs.remove(id)
         unclaimedRestoreIDs.remove(id)
         workspaces[id] = ws
+        lastActiveID = id
         persistWindows()
         return ws
     }
@@ -75,10 +101,14 @@ struct WorkspaceWindow: View {
         ContentView(ws: ws)
             .frame(minWidth: 720, minHeight: 420)
             .focusedSceneValue(\.workspace, ws)
-            // Reuse the most recently active scene for Finder/Open With events.
-            .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
-            .onOpenURL { ws.open($0) }
             .task {
+                registry.openWindowAction = { openWindow(id: "workspace") }
+                registry.lastActiveID = id
+                if !registry.pendingURLs.isEmpty {
+                    let queued = registry.pendingURLs
+                    registry.pendingURLs.removeAll()
+                    queued.forEach(ws.open)
+                }
                 if registry.pendingNewFile { registry.pendingNewFile = false; ws.newFile() }
                 if registry.pendingOpen { registry.pendingOpen = false; DispatchQueue.main.async { ws.openPanel() } }
                 if !registry.restored {
@@ -86,10 +116,12 @@ struct WorkspaceWindow: View {
                     for other in registry.restoreIDs where other != id { openWindow(id: "workspace", value: other) }
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+                registry.lastActiveID = id
+            }
             .onDisappear {
                 if ws.saveSession() { registry.close(id) }
             }
-
     }
 }
 
@@ -97,22 +129,9 @@ struct WindowCommands: Commands {
     @FocusedValue(\.workspace) var focused
     @Environment(\.openWindow) var openWindow
     var body: some Commands {
-        if let focused { AppCommands(ws: focused) }
-        else {
-            CommandGroup(replacing: .newItem) {
-                Button("New File") {
-                    WindowWorkspaces.shared.pendingNewFile = true
-                    openWindow(id: "workspace")
-                }.keyboardShortcut("n")
-                Button("Open…") {
-                    WindowWorkspaces.shared.pendingOpen = true
-                    openWindow(id: "workspace")
-                }.keyboardShortcut("o")
-            }
-        }
-        CommandGroup(after: .newItem) {
-            Button("New Window") { openWindow(id: "workspace") }.keyboardShortcut("n", modifiers: [.command, .shift])
-        }
+        let _ = { WindowWorkspaces.shared.openWindowAction = { openWindow(id: "workspace") } }()
+        AppCommands(ws: focused ?? WindowWorkspaces.shared.activeWorkspace,
+                    openNewWindow: { openWindow(id: "workspace") })
     }
 }
 
@@ -122,7 +141,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)  // needed when launched as a bare SwiftPM binary
         NSApp.activate()
+        DispatchQueue.main.async {
+            if WindowWorkspaces.shared.workspaces.isEmpty, WindowWorkspaces.shared.pendingURLs.isEmpty {
+                WindowWorkspaces.shared.openWindowAction?()
+            }
+        }
         Task.detached { _ = CodeFormatter.loginShellPath }  // runs the login shell once, off the main thread
+        UpdateController.shared.checkAutomaticallyIfNeeded()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        WindowWorkspaces.shared.openURLs(urls)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { WindowWorkspaces.shared.openWindowAction?() }
+        return true
     }
 
     /// Persist recovery data before quitting; keep the app open if it fails.
@@ -153,81 +187,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-
-
 }
 
 struct AppCommands: Commands {
-    let ws: Workspace
+    let ws: Workspace?
+    let openNewWindow: () -> Void
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") {
+                UpdateController.shared.check(userInitiated: true)
+            }
+            .disabled(UpdateController.shared.state == .checking)
+        }
         CommandGroup(replacing: .newItem) {
-            Button("New File") { ws.newFile() }.keyboardShortcut("n")
+            Button("New File") {
+                if let ws { ws.newFile() }
+                else { WindowWorkspaces.shared.pendingNewFile = true; openNewWindow() }
+            }.keyboardShortcut("n")
+            Button("New Window") { openNewWindow() }.keyboardShortcut("n", modifiers: [.command, .shift])
             Menu("Open Recent") {
                 ForEach(NSDocumentController.shared.recentDocumentURLs, id: \.self) { url in
-                    Button(url.path) { ws.open(url) }
+                    Button(url.path) { WindowWorkspaces.shared.openURLs([url]) }
                 }
                 Divider()
                 Button("Clear Menu") { NSDocumentController.shared.clearRecentDocuments(nil) }
             }
-            Button("Quick Open…") { ws.palette = .files }.keyboardShortcut("p")
-            Button("Command Palette…") { ws.palette = .commands }.keyboardShortcut("p", modifiers: [.command, .shift])
-            Button("Open…") { ws.openPanel() }.keyboardShortcut("o")
+            Button("Quick Open…") { ws?.palette = .files }.keyboardShortcut("p").disabled(ws == nil)
+            Button("Command Palette…") { ws?.palette = .commands }.keyboardShortcut("p", modifiers: [.command, .shift]).disabled(ws == nil)
+            Button("Open…") {
+                if let ws { ws.openPanel() }
+                else { WindowWorkspaces.shared.pendingOpen = true; openNewWindow() }
+            }.keyboardShortcut("o")
             Divider()
-            Button("Reopen Closed Tab") { ws.reopenClosed() }.keyboardShortcut("t", modifiers: [.command, .shift])
+            Button("Reopen Closed Tab") { ws?.reopenClosed() }.keyboardShortcut("t", modifiers: [.command, .shift]).disabled(ws == nil)
             Divider()
-            Button("Close Tab") { ws.closeActive() }.keyboardShortcut("w")
-            Button("Close Saved") { ws.groups.forEach(ws.closeSaved) }
-            Button("Close All Tabs") { ws.groups.forEach(ws.closeAll) }.keyboardShortcut("w", modifiers: [.command, .option])
+            Button("Close Tab") { ws?.closeActive() }.keyboardShortcut("w").disabled(ws == nil)
+            Button("Close Saved") { if let ws { ws.groups.forEach(ws.closeSaved) } }.disabled(ws == nil)
+            Button("Close All Tabs") { if let ws { ws.groups.forEach(ws.closeAll) } }.keyboardShortcut("w", modifiers: [.command, .option]).disabled(ws == nil)
         }
         CommandGroup(replacing: .saveItem) {
-            Button("Save") { if let b = ws.active { ws.saveCommand(b) } }.keyboardShortcut("s")
-            Button("Save As…") { if let b = ws.active { ws.saveAs(b) } }.keyboardShortcut("s", modifiers: [.command, .shift])
-            Button("Export Markdown as HTML…") { ws.exportMarkdown(pdf: false) }.disabled(ws.active?.language != .markdown)
-            Button("Export Markdown as PDF…") { ws.exportMarkdown(pdf: true) }.disabled(ws.active?.language != .markdown)
-            Button("Save All") { ws.saveAll() }.keyboardShortcut("s", modifiers: [.command, .option])
+            Button("Save") { if let ws, let b = ws.active { ws.saveCommand(b) } }.keyboardShortcut("s").disabled(ws?.active == nil)
+            Button("Save As…") { if let ws, let b = ws.active { ws.saveAs(b) } }.keyboardShortcut("s", modifiers: [.command, .shift]).disabled(ws?.active == nil)
+            Button("Export Markdown as HTML…") { ws?.exportMarkdown(pdf: false) }.disabled(ws?.active?.language != .markdown)
+            Button("Export Markdown as PDF…") { ws?.exportMarkdown(pdf: true) }.disabled(ws?.active?.language != .markdown)
+            Button("Save All") { ws?.saveAll() }.keyboardShortcut("s", modifiers: [.command, .option]).disabled(ws == nil)
         }
         CommandGroup(after: .textEditing) {
             Divider()
-            Button("Find…") { ws.find.open(replace: false, buffer: ws.active) }.keyboardShortcut("f")
-            Button("Find and Replace…") { ws.find.open(replace: true, buffer: ws.active) }.keyboardShortcut("f", modifiers: [.command, .option])
-            Button("Find Next") { ws.find.step(true) }.keyboardShortcut("g")
-            Button("Find Previous") { ws.find.step(false) }.keyboardShortcut("g", modifiers: [.command, .shift])
-            Button("Use Selection for Find") { ws.find.useSelection(ws.active) }.keyboardShortcut("e")
+            Button("Find…") { if let ws { ws.find.open(replace: false, buffer: ws.active) } }.keyboardShortcut("f").disabled(ws == nil)
+            Button("Find and Replace…") { if let ws { ws.find.open(replace: true, buffer: ws.active) } }.keyboardShortcut("f", modifiers: [.command, .option]).disabled(ws == nil)
+            Button("Find Next") { ws?.find.step(true) }.keyboardShortcut("g").disabled(ws == nil)
+            Button("Find Previous") { ws?.find.step(false) }.keyboardShortcut("g", modifiers: [.command, .shift]).disabled(ws == nil)
+            Button("Use Selection for Find") { if let ws { ws.find.useSelection(ws.active) } }.keyboardShortcut("e").disabled(ws?.active == nil)
             Button("Find in Files…") {
+                guard let ws else { return }
                 ws.sidebarVisible = true
                 ws.sidebarMode = .search
                 ws.projectSearch.focusToken += 1
             }
             .keyboardShortcut("f", modifiers: [.command, .shift])
+            .disabled(ws == nil)
             Divider()
             Button("Format Document") {
-                if let b = ws.active { Task { await ws.format(b) } }
+                if let ws, let b = ws.active { Task { await ws.format(b) } }
             }
             .keyboardShortcut("f", modifiers: [.option, .shift])
+            .disabled(ws?.active == nil)
             Button("Format Selection") {
-                if let b = ws.active { Task { await ws.format(b, selection: true) } }
+                if let ws, let b = ws.active { Task { await ws.format(b, selection: true) } }
             }
             .keyboardShortcut("f", modifiers: [.command, .option, .shift])
-            Toggle("Format on Save", isOn: Binding(get: { ws.formatOnSave }, set: { ws.formatOnSave = $0 }))
-            Button("Minify JSON") { ws.minifyJSON() }
+            .disabled(ws?.active == nil)
+            Toggle("Format on Save", isOn: Binding(get: { ws?.formatOnSave ?? false }, set: { ws?.formatOnSave = $0 }))
+                .disabled(ws == nil)
+            Button("Minify JSON") { ws?.minifyJSON() }.disabled(ws?.active?.language != .json)
         }
         CommandGroup(after: .sidebar) {
-            Button("Toggle Sidebar") { ws.sidebarVisible.toggle() }.keyboardShortcut("b", modifiers: [.command, .control])
-            Button("Show Explorer") { ws.sidebarVisible = true; ws.sidebarMode = .files }
+            Button("Toggle Sidebar") { ws?.sidebarVisible.toggle() }.keyboardShortcut("b", modifiers: [.command, .control]).disabled(ws == nil)
+            Button("Show Explorer") { ws?.sidebarVisible = true; ws?.sidebarMode = .files }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(ws == nil)
             Divider()
-            Toggle("Vertical Tabs", isOn: Binding(get: { ws.verticalTabs }, set: { ws.verticalTabs = $0 }))
+            Toggle("Vertical Tabs", isOn: Binding(get: { ws?.verticalTabs ?? false }, set: { ws?.verticalTabs = $0 }))
                 .keyboardShortcut("t", modifiers: [.command, .option])
-            Toggle("Word Wrap", isOn: Binding(get: { ws.wrap }, set: { ws.wrap = $0 }))
+                .disabled(ws == nil)
+            Toggle("Word Wrap", isOn: Binding(get: { ws?.wrap ?? false }, set: { ws?.wrap = $0 }))
                 .keyboardShortcut("z", modifiers: .option)
-            Button("Split Editor") { ws.split() }.keyboardShortcut("\\")
-            Button("Split Editor Below") { ws.split(.bottom) }.keyboardShortcut("\\", modifiers: [.command, .option])
+                .disabled(ws == nil)
+            Button("Split Editor") { ws?.split() }.keyboardShortcut("\\").disabled(ws == nil)
+            Button("Split Editor Below") { ws?.split(.bottom) }.keyboardShortcut("\\", modifiers: [.command, .option]).disabled(ws == nil)
             Button("Cycle View Mode") {
-                guard let b = ws.active, let i = b.modes.firstIndex(of: b.viewMode) else { return }
+                guard let b = ws?.active, let i = b.modes.firstIndex(of: b.viewMode) else { return }
                 b.viewMode = b.modes[(i + 1) % b.modes.count]
             }
             .keyboardShortcut("v", modifiers: [.command, .shift])
+            .disabled((ws?.active?.modes.count ?? 0) <= 1)
             Divider()
         }
         // VS Code editing shortcuts. Sent down the responder chain to the focused editor (CodeTextView).
@@ -254,23 +309,25 @@ struct AppCommands: Commands {
             line("Outdent Line", #selector(CodeTextView.outdentLines(_:)), "[")
         }
         CommandMenu("Go") {
-            Button("Go to Definition") { ws.goToDefinition() }
+            Button("Go to Definition") { ws?.goToDefinition() }.disabled(ws?.active == nil)
             Divider()
-            Button("Go to Line…") { ws.goToLine() }.keyboardShortcut("g", modifiers: .control)
+            Button("Go to Line…") { ws?.goToLine() }.keyboardShortcut("g", modifiers: .control).disabled(ws?.active == nil)
             Divider()
-            Button("Next Tab") { ws.cycleTab(1) }.keyboardShortcut(.tab, modifiers: .control)
-            Button("Previous Tab") { ws.cycleTab(-1) }.keyboardShortcut(.tab, modifiers: [.control, .shift])
-            Button("Next Tab ") { ws.cycleTab(1) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-            Button("Previous Tab ") { ws.cycleTab(-1) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+            Button("Next Tab") { ws?.cycleTab(1) }.keyboardShortcut(.tab, modifiers: .control).disabled(ws == nil)
+            Button("Previous Tab") { ws?.cycleTab(-1) }.keyboardShortcut(.tab, modifiers: [.control, .shift]).disabled(ws == nil)
+            Button("Select Right Tab") { ws?.cycleTab(1) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(ws == nil)
+            Button("Select Left Tab") { ws?.cycleTab(-1) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(ws == nil)
             Divider()
             ForEach(1...3, id: \.self) { n in
-                Button("Focus Editor Group \(n)") { ws.focusGroup(n) }.keyboardShortcut(KeyEquivalent(Character("\(n)")))
+                Button("Focus Editor Group \(n)") { ws?.focusGroup(n) }.keyboardShortcut(KeyEquivalent(Character("\(n)"))).disabled(ws == nil)
             }
         }
     }
 
     private func line(_ title: String, _ action: Selector, _ key: KeyEquivalent,
                       _ modifiers: EventModifiers = .command) -> some View {
-        Button(title) { NSApp.sendAction(action, to: nil, from: nil) }.keyboardShortcut(key, modifiers: modifiers)
+        Button(title) { NSApp.sendAction(action, to: nil, from: nil) }
+            .keyboardShortcut(key, modifiers: modifiers)
+            .disabled(ws?.active == nil)
     }
 }

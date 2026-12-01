@@ -150,34 +150,45 @@ struct FindBar: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Button { find.showReplace.toggle() } label: {
-                    Image(systemName: find.showReplace ? "chevron.down" : "chevron.right").hitTarget(width: 16)
+                    Image(systemName: find.showReplace ? "chevron.down" : "chevron.right").hitTarget(width: 18)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Toggle Replace")
                 .help("Toggle Replace")
                 TextField("Find", text: $find.options.query, axis: .vertical)
                     .lineLimit(1...5)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 220)
+                    .frame(minWidth: 100, idealWidth: 200, maxWidth: 220)
                     .focused($focused)
                     .onSubmit { find.step(true) }
                     .foregroundStyle(find.invalid ? .red : .primary)
                 OptionToggles(options: $find.options)
-                Text(status).font(.caption).foregroundStyle(.secondary).monospacedDigit().frame(minWidth: 64)
-                Button { find.step(false) } label: { Image(systemName: "chevron.up").hitTarget() }.help("Previous (⇧⌘G)")
-                Button { find.step(true) } label: { Image(systemName: "chevron.down").hitTarget() }.help("Next (⌘G)")
-                Button { find.close() } label: { Image(systemName: "xmark").hitTarget() }.help("Close (Esc)")
+                if !status.isEmpty {
+                    Text(status).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).fixedSize()
+                }
+                Button { find.step(false) } label: { Image(systemName: "chevron.up").hitTarget() }
+                    .accessibilityLabel("Previous Match")
+                    .help("Previous (⇧⌘G)")
+                Button { find.step(true) } label: { Image(systemName: "chevron.down").hitTarget() }
+                    .accessibilityLabel("Next Match")
+                    .help("Next (⌘G)")
+                Button { find.close() } label: { Image(systemName: "xmark").hitTarget() }
+                    .accessibilityLabel("Close Find Bar")
+                    .help("Close (Esc)")
             }
             if find.showReplace {
                 HStack(spacing: 6) {
-                    Spacer().frame(width: 16)
+                    Spacer().frame(width: 18)
                     TextField("Replace", text: $find.replacement, axis: .vertical)
-                    .lineLimit(1...5)
+                        .lineLimit(1...5)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 220)
+                        .frame(minWidth: 100, idealWidth: 200, maxWidth: 220)
                         .onSubmit { find.replaceCurrent() }
-                    Toggle("AB", isOn: $find.options.preserveCase).toggleStyle(OptionToggleStyle()).help("Preserve Case")
-                    Button("Replace") { find.replaceCurrent() }
-                    Button("All") { find.replaceAll() }.help("Replace All")
+                    Toggle("AB", isOn: $find.options.preserveCase).toggleStyle(OptionToggleStyle())
+                        .accessibilityLabel("Preserve Case")
+                        .help("Preserve Case")
+                    Button("Replace") { find.replaceCurrent() }.buttonStyle(.bordered)
+                    Button("All") { find.replaceAll() }.buttonStyle(.bordered).help("Replace All")
                 }
             }
         }
@@ -186,7 +197,7 @@ struct FindBar: View {
         .controlSize(.small)
         .padding(8)
         .glassEffect(.regular, in: .rect(cornerRadius: 10))
-        .padding(10)
+        .padding(8)
         .onExitCommand { find.close() }
         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { find.barFrame = $0 }
         .onDisappear { find.barFrame = .zero }
@@ -210,9 +221,9 @@ struct OptionToggles: View {
     @Binding var options: SearchOptions
     var body: some View {
         HStack(spacing: 2) {
-            Toggle("Aa", isOn: $options.caseSensitive).help("Match Case")
-            Toggle("ab", isOn: $options.wholeWord).underline().help("Match Whole Word")
-            Toggle(".*", isOn: $options.regex).help("Use Regular Expression")
+            Toggle("Aa", isOn: $options.caseSensitive).accessibilityLabel("Match Case").help("Match Case")
+            Toggle("ab", isOn: $options.wholeWord).underline().accessibilityLabel("Match Whole Word").help("Match Whole Word")
+            Toggle(".*", isOn: $options.regex).accessibilityLabel("Use Regular Expression").help("Use Regular Expression")
         }
         .toggleStyle(OptionToggleStyle())
     }
@@ -334,25 +345,43 @@ struct SearchPanel: View {
     @Bindable var ws: Workspace
     @Bindable var search: ProjectSearch
     @FocusState private var focused: Bool
+    @State private var showReplace = false
+    @State private var collapsed: Set<URL> = []
 
     var body: some View {
+        let compiled = showReplace && search.canReplace ? (try? search.options.compile()) : nil
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 4) {
+                Button { showReplace.toggle() } label: {
+                    Image(systemName: showReplace ? "chevron.down" : "chevron.right").hitTarget(width: 16)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Toggle Replace")
+                .help("Toggle Replace")
                 TextField("Search", text: $search.options.query, axis: .vertical)
                     .lineLimit(1...5)
                     .focused($focused)
                 OptionToggles(options: $search.options)
             }
-            HStack {
-                TextField("Replace", text: $search.replacement, axis: .vertical)
-                    .lineLimit(1...5)
-                Toggle("AB", isOn: $search.options.preserveCase).help("Preserve Case")
-                Button { search.replaceAll(in: ws) } label: { Image(systemName: "text.badge.checkmark") }
-                    .help("Replace All")
-                    .disabled(!search.canReplace)
+            if showReplace {
+                HStack(spacing: 4) {
+                    Spacer().frame(width: 16)
+                    TextField("Replace", text: $search.replacement, axis: .vertical)
+                        .lineLimit(1...5)
+                    Toggle("AB", isOn: $search.options.preserveCase)
+                        .toggleStyle(OptionToggleStyle())
+                        .accessibilityLabel("Preserve Case")
+                        .help("Preserve Case")
+                    Button { search.replaceAll(in: ws) } label: { Label("Replace All", systemImage: "text.badge.checkmark").labelStyle(.iconOnly) }
+                        .buttonStyle(.bordered)
+                        .help("Replace All")
+                        .disabled(!search.canReplace)
+                }
             }
-            TextField("Files to include (e.g. *.swift, src/*)", text: $search.include)
-            TextField("Files to exclude", text: $search.exclude)
+            TextField(text: $search.include, prompt: Text(verbatim: "Files to include (e.g. *.swift, src/*)")) { EmptyView() }
+                .labelsHidden()
+            TextField(text: $search.exclude, prompt: Text(verbatim: "Files to exclude")) { EmptyView() }
+                .labelsHidden()
             HStack {
                 if search.running { ProgressView().controlSize(.mini) }
                 Text(summary).font(.caption).foregroundStyle(search.error == nil ? Color.secondary : Color.red)
@@ -364,18 +393,24 @@ struct SearchPanel: View {
         .controlSize(.small)
         .padding(.horizontal, 10)
         .onChange(of: ws.root, initial: true) { search.run(root: ws.root) }
-        .onChange(of: search.options) { search.run(root: ws.root) }
-        .onChange(of: search.include) { search.run(root: ws.root) }
-        .onChange(of: search.exclude) { search.run(root: ws.root) }
+        .onChange(of: search.options) { collapsed = []; search.run(root: ws.root) }
+        .onChange(of: search.include) { collapsed = []; search.run(root: ws.root) }
+        .onChange(of: search.exclude) { collapsed = []; search.run(root: ws.root) }
         .onChange(of: search.focusToken, initial: true) { focused = true }
 
         List {
             ForEach(search.results) { f in
-                DisclosureGroup(isExpanded: .constant(true)) {
+                DisclosureGroup(isExpanded: Binding(
+                    get: { !collapsed.contains(f.url) },
+                    set: { if $0 { collapsed.remove(f.url) } else { collapsed.insert(f.url) } })
+                ) {
                     ForEach(f.matches) { m in
-                        MatchRow(match: m, replacement: preview(m, in: f.text))
-                            .contentShape(Rectangle())
-                            .onTapGesture { ws.reveal(f.url, m.range) }
+                        Button { ws.reveal(f.url, m.range) } label: {
+                            MatchRow(match: m, replacement: preview(m, in: f.text, using: compiled))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 } label: {
                     HStack {
@@ -390,8 +425,8 @@ struct SearchPanel: View {
         .listStyle(.sidebar)
     }
 
-    private func preview(_ match: LineMatch, in text: String) -> String? {
-        guard search.canReplace, let value = try? match.replacement(in: text, options: search.options, template: search.replacement) else { return nil }
+    private func preview(_ match: LineMatch, in text: String, using compiled: NSRegularExpression?) -> String? {
+        guard let compiled, let value = try? match.replacement(in: text, options: search.options, template: search.replacement, using: compiled) else { return nil }
         return value.isEmpty ? "∅" : value
     }
 

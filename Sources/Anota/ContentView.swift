@@ -13,8 +13,11 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 400)
         } detail: {
             VStack(spacing: 0) {
+                UpdateBanner()
                 PaneLayoutView(ws: ws, node: ws.paneLayout, selectionID: ws.active?.id)
-                StatusBar(ws: ws).id(ws.active?.id)
+                if ws.active != nil {
+                    StatusBar(ws: ws).id(ws.active?.id)
+                }
             }
         }
         .preferredColorScheme(["Dark", "Midnight"].contains(EditorSettings.shared.theme) ? .dark : ["Light", "Solarized"].contains(EditorSettings.shared.theme) ? .light : nil)
@@ -27,40 +30,41 @@ struct ContentView: View {
             ToolbarItem(placement: .principal) {
                 if let b = ws.active, b.modes.count > 1 {
                     Picker("View", selection: Binding(get: { b.viewMode }, set: { b.viewMode = $0 })) {
-                        ForEach(b.modes, id: \.self) { m in Label(m.title, systemImage: m.symbol).tag(m) }
+                        ForEach(b.modes, id: \.self) { m in
+                            Label(m.title, systemImage: m.symbol)
+                                .accessibilityLabel(m.title)
+                                .tag(m)
+                        }
                     }
                     .pickerStyle(.segmented)
                     .help("View mode (⇧⌘V)")
-                    .id(b.modes.map(\.rawValue).joined(separator: ","))  // rebuild when the set of modes changes
+                    .id(b.modes.map(\.rawValue).joined(separator: ","))
                 }
-            }
-            // Before the file name/path, next to the sidebar toggle.
-            ToolbarItem(placement: .navigation) {
-                Button { ws.verticalTabs.toggle() } label: {
-                    Label("Tab Layout", systemImage: ws.verticalTabs ? "rectangle.split.1x2" : "sidebar.squares.left")
-                }
-                .help(ws.verticalTabs ? "Horizontal tabs" : "Vertical tabs")
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                Button { ws.verticalTabs.toggle() } label: {
+                    Label("Tab Layout", systemImage: ws.verticalTabs ? "rectangle.topthird.inset.filled" : "list.bullet.rectangle")
+                }
+                .accessibilityLabel(ws.verticalTabs ? "Horizontal Tabs" : "Vertical Tabs")
+                .help(ws.verticalTabs ? "Switch to horizontal tabs (⌥⌘T)" : "Switch to vertical tabs (⌥⌘T)")
                 Toggle(isOn: $ws.wrap) { Label("Word Wrap", systemImage: "text.word.spacing") }
                     .help(ws.wrap ? "Turn off word wrap (⌥Z)" : "Wrap long lines (⌥Z)")
                 Menu {
                     ForEach(SplitDirection.allCases) { direction in
                         Button("Split " + direction.title) { ws.split(direction) }
                     }
-                } label: { Label("Split", systemImage: "square.split.2x1") }
+                } label: { Label("Split Editor", systemImage: "square.split.2x1") }
+                .accessibilityLabel("Split Editor")
                 .help("Split editor left, right, top, or bottom")
                 Button {
                     if let b = ws.active { Task { await ws.format(b, selection: true) } }
                 } label: { Label("Format", systemImage: "text.alignleft") }
                     .help("Format Document (⌥⇧F), or the selection if there is one")
-                    .disabled(ws.active == nil)
+                    .disabled(ws.active == nil || ws.active?.language.isBinaryData == true)
             }
         }
         .onChange(of: ws.active?.id, initial: true) {
             ws.find.attach(ws.active)
-            // Keep the tree's selection on the active file (nil when it's outside the folder). Otherwise
-            // the tree still "selects" an older file and clicking it again changes nothing, so it won't open.
             let url = ws.active?.url
             ws.treeSelection = url.flatMap { ws.tree?.find($0) } != nil ? url : nil
         }
@@ -84,12 +88,13 @@ struct Sidebar: View {
     var body: some View {
         VStack(spacing: 6) {
             Picker("Sidebar", selection: $ws.sidebarMode) {
-                Image(systemName: "folder").help("Files").tag(Workspace.SidebarMode.files)
-                Image(systemName: "magnifyingglass").help("Search (⇧⌘F)").tag(Workspace.SidebarMode.search)
+                Label("Files", systemImage: "folder").labelStyle(.iconOnly).accessibilityLabel("Files").help("Files (⇧⌘E)").tag(Workspace.SidebarMode.files)
+                Label("Search", systemImage: "magnifyingglass").labelStyle(.iconOnly).accessibilityLabel("Search").help("Search in Files (⇧⌘F)").tag(Workspace.SidebarMode.search)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .padding(.horizontal, 10)
+            .padding(.top, 2)
             if ws.verticalTabs {
                 tabs
                 Divider()
@@ -103,20 +108,13 @@ struct Sidebar: View {
     }
 
     /// Vertical tabs, pinned above both the file tree and the search panel.
-    /// Sized to its rows, capped so the panel below keeps most of the space.
     private var tabs: some View {
-        let rows = ws.groups.reduce(0) { $0 + $1.tabs.count + 1 }
+        let rows = ws.groups.reduce(0) { $0 + $1.tabs.count }
         return List {
             ForEach(Array(ws.groups.enumerated()), id: \.element.id) { i, g in
                 Section {
                     ForEach(g.tabs) { b in VerticalTabRow(ws: ws, group: g, buffer: b) }
                         .onMove { from, to in g.tabs.move(fromOffsets: from, toOffset: to); ws.scheduleSave() }
-                    // Empty strip under the tabs: double-click for a new file, like the horizontal bar.
-                    Color.clear
-                        .frame(height: 14)
-                        .contentShape(Rectangle())
-                        .onTapGesture(count: 2) { ws.newFile(in: g) }
-                        .help("Double-click for a new file")
                 } header: {
                     HStack {
                         Text(ws.groups.count > 1 ? "Tabs · Group \(i + 1)" : "Tabs")
@@ -127,45 +125,64 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .frame(height: min(CGFloat(rows) * 26 + 12 + CGFloat(ws.groups.count) * 14, 280))
+        .frame(height: min(max(CGFloat(rows) * 26 + CGFloat(ws.groups.count) * 28 + 8, 64), 260))
     }
 
     private var files: some View {
         VStack(spacing: 4) {
-        TextField("Filter files", text: $ws.treeFilter).textFieldStyle(.roundedBorder).padding(.horizontal, 10)
-        List(selection: $ws.treeSelection) {
-            if let tree = ws.tree {
-                Section {
-
-                    if ws.treeFilter.isEmpty {
-                        ForEach(tree.children ?? []) { FileRow(ws: ws, node: $0) }
-                    } else {
-                        ForEach(ws.filteredFiles, id: \.self) { url in
-                            Button { ws.open(url) } label: { Text(FileSearch.relativePath(url, root: tree.url)).lineLimit(1) }.buttonStyle(.plain)
+            TextField("Filter files", text: $ws.treeFilter)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 10)
+            List(selection: $ws.treeSelection) {
+                if let tree = ws.tree {
+                    Section {
+                        if ws.treeFilter.isEmpty {
+                            ForEach(tree.children ?? []) { FileRow(ws: ws, node: $0) }
+                        } else {
+                            ForEach(ws.filteredFiles, id: \.self) { url in
+                                Button { ws.open(url) } label: {
+                                    Label(FileSearch.relativePath(url, root: tree.url), systemImage: Language.detect(url).symbol)
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text(tree.url.lastPathComponent)
+                            Spacer()
+                            Menu { FileContextMenu(ws: ws, url: tree.url) } label: {
+                                Image(systemName: "ellipsis")
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .accessibilityLabel("Folder Actions")
                         }
                     }
-                } header: {
-                    HStack {
-                        Text(tree.url.lastPathComponent)
-                        Spacer()
-                        Menu { FileContextMenu(ws: ws, url: tree.url) } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton)
+                }
+            }
+            .listStyle(.sidebar)
+            .onKeyPress(.return) {
+                guard ws.renaming == nil, let url = ws.treeSelection else { return .ignored }
+                if let node = ws.tree?.find(url), node.isDirectory {
+                    node.expanded.toggle()
+                } else {
+                    ws.open(url)
+                }
+                return .handled
+            }
+            .overlay {
+                if ws.tree == nil {
+                    VStack(spacing: 8) {
+                        Text("No Folder Open").foregroundStyle(.secondary)
+                        Button("Open Folder…") { ws.openPanel() }
                     }
                 }
             }
         }
-        .listStyle(.sidebar)
-        .overlay {
-            if ws.tree == nil {
-                VStack(spacing: 8) {
-                    Text("No Folder Open").foregroundStyle(.secondary)
-                    Button("Open Folder…") { ws.openPanel() }
-                }
-            }
-        }
-        }
-        // Selection is only a highlight that follows the active tab (set in ContentView). Rows open files
-        // on click themselves: driving opens from selection changes let the list write back an old
-        // selection and re-open that file, so a tab outside the folder couldn't be selected.
     }
 }
 
@@ -183,34 +200,48 @@ struct FileRow: View {
                     ProgressView().controlSize(.small)
                 }
             } label: {
-                rowLabel("folder")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onTapGesture { if ws.renaming != node.url { node.expanded.toggle() } }  // the name toggles too, not only the chevron
+                if ws.renaming == node.url {
+                    renameField
+                } else {
+                    Button {
+                        node.expanded.toggle()
+                    } label: {
+                        Label(node.url.lastPathComponent, systemImage: "folder")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             .tag(node.url)
             .contextMenu { FileContextMenu(ws: ws, url: node.url) }
             .onChange(of: node.expanded) { _, open in if open && node.children == nil { node.load() } }
-        } else {
-            rowLabel(Language.detect(node.url).symbol)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture { if ws.renaming != node.url { ws.open(node.url) } }
+        } else if ws.renaming == node.url {
+            renameField
                 .tag(node.url)
                 .contextMenu { FileContextMenu(ws: ws, url: node.url) }
-                .onDrag { NSItemProvider(object: node.url as NSURL) }
+        } else {
+            Button {
+                ws.open(node.url)
+            } label: {
+                Label(node.url.lastPathComponent, systemImage: Language.detect(node.url).symbol)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .tag(node.url)
+            .contextMenu { FileContextMenu(ws: ws, url: node.url) }
+            .onDrag { NSItemProvider(object: node.url as NSURL) }
         }
     }
-    @ViewBuilder private func rowLabel(_ symbol: String) -> some View {
-        if ws.renaming == node.url {
-            TextField("Name", text: $ws.renameText)
-                .focused($renameFocused)
-                .onAppear { renameFocused = true }
-                .onSubmit { ws.renameItem(node.url) }
-                .onExitCommand { ws.renaming = nil }
-        } else { Label(node.url.lastPathComponent, systemImage: symbol) }
-    }
 
+    private var renameField: some View {
+        TextField("Name", text: $ws.renameText)
+            .focused($renameFocused)
+            .onAppear { renameFocused = true }
+            .onSubmit { ws.renameItem(node.url) }
+            .onExitCommand { ws.renaming = nil }
+    }
 }
 
 struct FileContextMenu: View {
@@ -244,15 +275,22 @@ struct VerticalTabRow: View {
 
     var body: some View {
         let active = group.active === buffer
-        HStack {
-            Label(buffer.name, systemImage: buffer.language.symbol)
-                .fontWeight(active ? .semibold : .regular)
-            Spacer()
-            CloseOrDirty(dirty: buffer.isDirty, visible: hover || active) { ws.close(buffer, in: group) }
+        HStack(spacing: 4) {
+            Button {
+                group.active = buffer
+                ws.focusedID = group.id
+            } label: {
+                Label(buffer.name, systemImage: buffer.language.symbol)
+                    .fontWeight(active ? .semibold : .regular)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(active ? .isSelected : [])
+            CloseOrDirty(name: buffer.name, dirty: buffer.isDirty, visible: hover || active) { ws.close(buffer, in: group) }
         }
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .onTapGesture { group.active = buffer; ws.focusedID = group.id }
         .listRowBackground(active ? RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.08)).padding(.horizontal, 8) : nil)
         .contextMenu { TabContextMenu(ws: ws, group: group, buffer: buffer) }
         .onChange(of: dragActive) { _, active in
@@ -278,6 +316,7 @@ struct TabBar: View {
     let ws: Workspace
     let group: EditorGroup
     var selectionID: UUID? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var dragActive = false
     @State private var width: CGFloat = 0
     @State private var dragging: UUID?
@@ -287,42 +326,44 @@ struct TabBar: View {
     @State private var dragWidth: CGFloat = 0
 
     var body: some View {
-        // Read the active tab here, in body itself: read only inside the ForEach closure it wasn't tracked when
-        // a file was opened from outside (Finder / Dock), so the new tab never drew as active.
         let active = group.active
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
-                    ForEach(group.tabs) { b in
-                        DraggableTab(ws: ws, group: group, buffer: b, selected: active === b)
-                            .opacity(dragging == b.id ? 0 : 1)
-                            .id(b.id)
+        HStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 2) {
+                        ForEach(group.tabs) { b in
+                            DraggableTab(ws: ws, group: group, buffer: b, selected: active === b)
+                                .opacity(dragging == b.id ? 0 : 1)
+                                .id(b.id)
+                        }
+                        Color.clear
+                            .frame(minWidth: 20, maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) { ws.newFile(in: group) }
                     }
-                    NewTabButton { ws.newFile(in: group) }
-                    Color.clear
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .onTapGesture(count: 2) { ws.newFile(in: group) }
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.12), value: group.tabs.map(\.id))
+                    .padding(.leading, 6)
+                    .padding(.trailing, 2)
+                    .frame(minWidth: max(0, width - 34), maxHeight: .infinity, alignment: .leading)
                 }
-                .animation(.smooth(duration: 0.12), value: group.tabs.map(\.id))
-                .padding(.horizontal, 6)
-                .frame(minWidth: width, maxHeight: .infinity, alignment: .leading)
-            }
-            .onChange(of: active?.id, initial: true) { _, id in
-                if let id {
-                    Task { @MainActor in
-                        await Task.yield()
-                        guard group.active?.id == id else { return }
-                        proxy.scrollTo(id, anchor: .center)
+                .onChange(of: active?.id, initial: true) { _, id in
+                    if let id {
+                        Task { @MainActor in
+                            await Task.yield()
+                            guard group.active?.id == id else { return }
+                            proxy.scrollTo(id)
+                        }
                     }
                 }
             }
+            NewTabButton { ws.newFile(in: group) }
+                .padding(.trailing, 6)
         }
         .frame(height: 34)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .topLeading) {
             if let id = dragging, let buffer = ws.allBuffers.first(where: { $0.id == id }) {
-                TabItem(buffer: buffer, active: true) {}
+                TabItem(buffer: buffer, active: true, select: {}, close: {})
                     .frame(width: dragWidth, height: 34)
                     .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
                     .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
@@ -374,50 +415,63 @@ private struct DraggableTab: View {
     let selected: Bool
 
     var body: some View {
-        let active = selected
-        TabItem(buffer: buffer, active: active) { ws.close(buffer, in: group) }
-            .onTapGesture { group.active = buffer; ws.focusedID = group.id }
+        TabItem(buffer: buffer, active: selected,
+                select: { group.active = buffer; ws.focusedID = group.id },
+                close: { ws.close(buffer, in: group) })
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { ws.tabFrames[group.id, default: [:]][buffer.id] = $0 }
             .contextMenu { TabContextMenu(ws: ws, group: group, buffer: buffer) }
     }
 }
 
-/// "New file" in a tab strip: the empty-document icon from the empty editor, with a plus.
+/// "New file" in a tab strip: pinned at the trailing edge so it never clips out of view.
 struct NewTabButton: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            Image(systemName: "doc.badge.plus").hitTarget(width: 26, height: 24)
+            Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).hitTarget(width: 26, height: 24)
         }
         .buttonStyle(.borderless)
         .foregroundStyle(.secondary)
-        .help("New File (⌘N) — or double-click an empty part of the tab bar")
+        .accessibilityLabel("New File")
+        .help("New File (⌘N), or double-click empty tab bar space")
     }
 }
 
 struct TabItem: View {
     let buffer: Buffer
     let active: Bool
+    let select: () -> Void
     let close: () -> Void
     @State private var hover = false
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: buffer.language.symbol)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-            if buffer.pinned { Image(systemName: "pin.fill").font(.system(size: 10)) }
-            Text(buffer.name).lineLimit(1)
-            CloseOrDirty(dirty: buffer.isDirty, visible: hover || active, action: close)
+        HStack(spacing: 4) {
+            Button(action: select) {
+                HStack(spacing: 5) {
+                    Image(systemName: buffer.language.symbol)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    if buffer.pinned { Image(systemName: "pin.fill").font(.system(size: 9)) }
+                    Text(buffer.name).lineLimit(1)
+                }
+                .padding(.leading, 8)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(active ? .isSelected : [])
+            CloseOrDirty(name: buffer.name, dirty: buffer.isDirty, visible: hover || active, action: close)
+                .padding(.trailing, 5)
         }
         .font(.system(size: 12))
         .foregroundStyle(active ? .primary : .secondary)
-        .padding(.leading, 10)
-        .padding(.trailing, 6)
-        .padding(.vertical, 5)
         .background(RoundedRectangle(cornerRadius: 7)
-            .fill(Color.primary.opacity(active ? 0.09 : hover ? 0.04 : 0)))
-        .contentShape(Rectangle())
+            .fill(Color.primary.opacity(active ? 0.11 : hover ? 0.05 : 0)))
+        .overlay {
+            if active {
+                RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            }
+        }
         .onHover { hover = $0 }
         .help(buffer.url.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "Untitled")
     }
@@ -425,6 +479,7 @@ struct TabItem: View {
 
 /// Dirty dot that turns into a close button on hover.
 struct CloseOrDirty: View {
+    var name: String = ""
     let dirty: Bool
     let visible: Bool
     let action: () -> Void
@@ -442,11 +497,11 @@ struct CloseOrDirty: View {
                 }
             }
             .frame(width: 16, height: 16)
-            .background(Circle().fill(Color.primary.opacity(hover ? 0.1 : 0)))
+            .background(Circle().fill(Color.primary.opacity(hover ? 0.12 : 0)))
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .accessibilityLabel(dirty ? "Close (unsaved changes)" : "Close")
+        .accessibilityLabel(dirty ? "Close \(name) (unsaved changes)" : (name.isEmpty ? "Close" : "Close \(name)"))
     }
 }
 
@@ -608,23 +663,36 @@ struct EmptyEditor: View {
     let ws: Workspace
     let group: EditorGroup
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             Image(systemName: "doc.text")
-                .font(.system(size: 40, weight: .ultraLight))
+                .font(.system(size: 36, weight: .light))
                 .foregroundStyle(.tertiary)
-            HStack {
-                Button("New File") { ws.newFile() }
-                Button("Open…") { ws.openPanel() }
+                .accessibilityHidden(true)
+            HStack(spacing: 10) {
+                Button("New File") { ws.newFile(in: group) }.buttonStyle(.borderedProminent)
+                Button("Open…") { ws.openPanel() }.buttonStyle(.bordered)
+                if ws.root != nil {
+                    Button("Quick Open…") { ws.palette = .files }.buttonStyle(.bordered)
+                }
                 if ws.groups.count > 1 {
-                    Button("Close Pane") { ws.dropIfEmpty(group); ws.scheduleSave() }
+                    Button("Close Pane") { ws.dropIfEmpty(group); ws.scheduleSave() }.buttonStyle(.bordered)
                 }
             }
-            .controlSize(.large)
+            .controlSize(.regular)
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
+                GridRow { Text("New File"); Text("⌘N").monospaced() }
+                GridRow { Text("Open File or Folder"); Text("⌘O").monospaced() }
+                GridRow { Text("Quick Open"); Text("⌘P").monospaced() }
+                GridRow { Text("Command Palette"); Text("⇧⌘P").monospaced() }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(Theme.surfaceColor)
         .contentShape(Rectangle())
-        .onTapGesture { ws.focusedID = group.id }  // no text view here to take focus
+        .onTapGesture { ws.focusedID = group.id }
     }
 }
 
@@ -635,58 +703,74 @@ struct StatusBar: View {
     private static let encodings: [String.Encoding] = [.utf8, .utf16, .utf16LittleEndian, .utf16BigEndian, .isoLatin1, .windowsCP1252, .macOSRoman, .shiftJIS]
 
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 14) {
             if let b = ws.active {
-                Text("Ln \(b.caretLine), Col \(b.caretColumn)").monospacedDigit()
+                if !b.language.isBinaryData && [.text, .split].contains(b.viewMode) {
+                    Text("Ln \(b.caretLine), Col \(b.caretColumn)").monospacedDigit()
+                } else if b.language.isBinaryData {
+                    Text("Read-only")
+                } else {
+                    Text(b.viewMode.title)
+                }
                 if let m = ws.statusMessage {
                     Text(m).lineLimit(1).truncationMode(.tail).help(m)
                 }
                 Spacer()
-                Menu(b.indentUnit == "\t" ? "Tabs" : "Spaces: \(b.indentUnit.count)") {
-                    Button("Use Settings Default") { b.indentOverride = nil }
-                    Button("Detect from File") { b.indentOverride = Indentation.detect(b.text) }
-                    Button("Tabs") { b.indentOverride = "\t" }
-                    ForEach([2, 4, 8], id: \.self) { width in
-                        Button("\(width) Spaces") { b.indentOverride = String(repeating: " ", count: width) }
-                    }
-                }.fixedSize()
-                Menu(b.lineEnding.label) {
-                    ForEach(LineEnding.allCases, id: \.self) { le in
-                        Button(le.label) { b.lineEnding = le; b.markEdited() }
-                    }
-                }
-                .fixedSize()
-                Menu(String.localizedName(of: b.encoding)) {
-                    Menu("Reopen with Encoding") {
-                        ForEach(Self.encodings, id: \.rawValue) { e in
-                            Button(String.localizedName(of: e)) { ws.reopen(b, encoding: e) }
+                if !b.language.isBinaryData {
+                    statusMenu(b.indentUnit == "\t" ? "Tabs" : "Spaces: \(b.indentUnit.count)", label: "Indentation") {
+                        Button("Use Settings Default") { b.indentOverride = nil }
+                        Button("Detect from File") { b.indentOverride = Indentation.detect(b.text) }
+                        Button("Tabs") { b.indentOverride = "\t" }
+                        ForEach([2, 4, 8], id: \.self) { width in
+                            Button("\(width) Spaces") { b.indentOverride = String(repeating: " ", count: width) }
                         }
                     }
-                    Divider()
-                    Text("Save with Encoding")
-                    ForEach(Self.encodings, id: \.rawValue) { e in
-                        Button(String.localizedName(of: e)) { b.encoding = e; b.markEdited() }
+                    statusMenu(b.lineEnding.label, label: "Line Ending") {
+                        ForEach(LineEnding.allCases, id: \.self) { le in
+                            Button(le.label) { b.lineEnding = le; b.markEdited() }
+                        }
                     }
-                }
-                .fixedSize()
-                Menu(b.language.displayName) {
-                    ForEach(Language.allCases) { l in
-                        Button(l.displayName) { b.language = l; ws.scheduleSave() }
+                    statusMenu(String.localizedName(of: b.encoding), label: "Encoding") {
+                        Menu("Reopen with Encoding") {
+                            ForEach(Self.encodings, id: \.rawValue) { e in
+                                Button(String.localizedName(of: e)) { ws.reopen(b, encoding: e) }
+                            }
+                        }
+                        Divider()
+                        Text("Save with Encoding")
+                        ForEach(Self.encodings, id: \.rawValue) { e in
+                            Button(String.localizedName(of: e)) { b.encoding = e; b.markEdited() }
+                        }
                     }
+                    statusMenu(b.language.displayName, label: "Language") {
+                        ForEach(Language.allCases) { l in
+                            Button(l.displayName) { b.language = l; ws.scheduleSave() }
+                        }
+                    }
+                } else {
+                    Text(b.language.displayName)
                 }
-                .fixedSize()
-            } else {
-                Spacer()
             }
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .controlSize(.small)
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
         .frame(height: 24)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
+    }
+
+    private func statusMenu<Items: View>(_ title: String, label: String, @ViewBuilder items: () -> Items) -> some View {
+        Menu(content: items) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("\(label): \(title)")
     }
 }
 
@@ -695,7 +779,7 @@ extension Language {
         switch self {
         case .swift: "swift"
         case .json: "curlybraces"
-        case .markdown: "text.alignleft"
+        case .markdown: "doc.richtext"
         case .yaml, .toml, .ini: "gearshape"
         case .dotenv: "key"
         case .csv, .tsv, .excel: "tablecells"

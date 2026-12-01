@@ -52,26 +52,51 @@ public enum TOML {
 // MARK: Markdown
 
 public enum MarkdownHTML {
-    /// Full HTML page (GitHub-like styling, light/dark) for the preview web view.
-    public static func page(_ markdown: String) -> String {
-        """
-        <!doctype html><html><head><meta charset="utf-8">
+    /// Full HTML page (GitHub-like styling, theme-aware) for the preview web view.
+    public static func page(_ markdown: String, theme: String = "System", title: String = "Markdown Preview") -> String {
+        let mode = theme.lowercased()
+        let scheme = ["dark", "midnight"].contains(mode) ? "dark" : ["light", "solarized"].contains(mode) ? "light" : "light dark"
+        return """
+        <!doctype html><html lang="en" data-theme="\(SafeMarkdown.escape(mode))"><head><meta charset="utf-8"><title>\(SafeMarkdown.escape(title))</title>
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-        <meta name="color-scheme" content="light dark"><style>\(css)</style></head>
-        <body><article>\(SafeMarkdown.render(Document(parsing: markdown)))</article></body></html>
+        <meta name="color-scheme" content="\(scheme)"><style>\(css)</style></head>
+        <body><main><article>\(SafeMarkdown.render(Document(parsing: markdown)))</article></main></body></html>
         """
     }
 
-    public static var highlightingScript: String {
+    public static let highlightingScript: String = {
         guard let url = Bundle.module.url(forResource: "highlight.min", withExtension: "js", subdirectory: "Resources") else { return "" }
         return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    }()
+
+    fileprivate static let highlighterLock = NSLock()
+    nonisolated(unsafe) fileprivate static var sharedContext: JSContext?
+    fileprivate static func highlight(code: String, language: String) -> String? {
+        highlighterLock.lock()
+        defer { highlighterLock.unlock() }
+        if sharedContext == nil {
+            let ctx = JSContext()
+            ctx?.evaluateScript(highlightingScript)
+            ctx?.evaluateScript("function colorCode(code, language) { try { return language && hljs.getLanguage(language) ? hljs.highlight(code, {language:language, ignoreIllegals:true}).value : hljs.highlightAuto(code).value; } catch (_) { return null; } }")
+            sharedContext = ctx
+        }
+        let result = sharedContext?.objectForKeyedSubscript("colorCode")?.call(withArguments: [code, language])
+        return result?.isString == true ? result?.toString() : nil
     }
+
     static let css = """
-    :root { color-scheme: light dark; --fg:#1f2328; --muted:#59636e; --border:#d1d9e0; --code:#f6f8fa; --link:#0969da; }
-    @media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --muted:#9198a1; --border:#3d444d; --code:#1c2128; --link:#4493f8; } }
-    html { background: transparent; }
-    body { font: 15px/1.6 -apple-system, BlinkMacSystemFont, sans-serif; color: var(--fg); margin: 0; padding: 28px 36px; }
+    :root { --bg:transparent; --fg:#1f2328; --muted:#57606a; --border:#d1d9e0; --code:#f6f8fa; --link:#0960c6; --kw:#ad1457; --str:#b3261e; --num:#6e35b8; --fn:#005d7a; }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]):not([data-theme="solarized"]) { --fg:#e6edf3; --muted:#9198a1; --border:#3d444d; --code:#1c2128; --link:#6cb6ff; --kw:#ff7597; --str:#ff8066; --num:#c695ff; --fn:#5cd3f8; }
+    }
+    :root[data-theme="dark"] { --bg:#1e1e1e; --fg:#e6edf3; --muted:#9198a1; --border:#3d444d; --code:#1c2128; --link:#6cb6ff; --kw:#ff7597; --str:#ff8066; --num:#c695ff; --fn:#5cd3f8; }
+    :root[data-theme="midnight"] { --bg:#121726; --fg:#e6edf3; --muted:#9198a1; --border:#2b3550; --code:#182034; --link:#6cb6ff; --kw:#ff7597; --str:#ff8066; --num:#c695ff; --fn:#5cd3f8; }
+    :root[data-theme="light"] { --bg:#ffffff; }
+    :root[data-theme="solarized"] { --bg:#fcf5e3; --code:#f2ebd9; --border:#dfd6c1; }
+    html { background: var(--bg); }
+    body { font: 15px/1.6 -apple-system, BlinkMacSystemFont, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 20px 28px; }
     article { max-width: 780px; margin: 0 auto; }
+    article > :first-child { margin-top: 0; }
     h1, h2 { border-bottom: 1px solid var(--border); padding-bottom: .3em; }
     h1, h2, h3, h4 { margin: 1.4em 0 .6em; line-height: 1.25; font-weight: 600; }
     a { color: var(--link); text-decoration: none; } a:hover { text-decoration: underline; }
@@ -81,20 +106,21 @@ public enum MarkdownHTML {
     table { border-collapse: collapse; } th, td { border: 1px solid var(--border); padding: 6px 12px; }
     tr:nth-child(2n) { background: var(--code); }
     img { max-width: 100%; } hr { border: 0; border-top: 1px solid var(--border); margin: 2em 0; }
-    .hljs-keyword, .hljs-selector-tag, .hljs-literal { color: #cf5b9d; }
-    .hljs-string, .hljs-regexp { color: #c66b48; }
-    .hljs-number, .hljs-built_in, .hljs-type { color: #8b7cce; }
-    .hljs-title, .hljs-attr { color: #4697c7; }
+    .hljs-keyword, .hljs-selector-tag, .hljs-literal { color: var(--kw); }
+    .hljs-string, .hljs-regexp { color: var(--str); }
+    .hljs-number, .hljs-built_in, .hljs-type { color: var(--num); }
+    .hljs-title, .hljs-attr { color: var(--fn); }
     .hljs-comment { color: var(--muted); font-style: italic; }
     @media print { body { padding: 0; } pre { white-space: pre-wrap; overflow-wrap: anywhere; } }
-    li > input[type=checkbox] { margin-right: .4em; }
+    ul:has(> li > input[type=checkbox]) { padding-left: 1.4em; }
+    li:has(> input[type=checkbox]) { list-style: none; }
+    li > input[type=checkbox] { margin-right: .45em; }
     li > input[type=checkbox] + p { display: inline; }
     """
 }
 
 private struct SafeMarkdown: MarkupWalker {
     var html = ""
-    var javascript: JSContext?
     static func escape(_ s: String) -> String {
         s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
     }
@@ -127,15 +153,10 @@ private struct SafeMarkdown: MarkupWalker {
     }
     mutating func visitText(_ text: Text) { html += Self.escape(text.string) }
     mutating func visitCodeBlock(_ code: CodeBlock) {
-        if javascript == nil {
-            javascript = JSContext()
-            javascript?.evaluateScript(MarkdownHTML.highlightingScript)
-            javascript?.evaluateScript("function colorCode(code, language) { try { return language && hljs.getLanguage(language) ? hljs.highlight(code, {language:language, ignoreIllegals:true}).value : hljs.highlightAuto(code).value; } catch (_) { return null; } }")
-        }
         let language = code.language?.split(separator: " ").first.map(String.init) ?? ""
-        // Bound expensive auto-detection for large pasted logs.
-        let highlighted = code.code.utf8.count < 200_000 ? javascript?.objectForKeyedSubscript("colorCode")?.call(withArguments: [code.code, language]) : nil
-        let content = highlighted?.isString == true ? highlighted!.toString()! : Self.escape(code.code)
+        // Bound expensive auto-detection for large pasted logs; reuse cached JSContext across renders.
+        let highlighted = code.code.utf8.count < 200_000 ? MarkdownHTML.highlight(code: code.code, language: language) : nil
+        let content = highlighted ?? Self.escape(code.code)
         html += "<pre><code class=\"hljs language-" + Self.escape(language) + "\">" + content + "</code></pre>"
     }
     mutating func visitInlineCode(_ code: InlineCode) { html += "<code>" + Self.escape(code.code) + "</code>" }

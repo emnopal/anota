@@ -3,6 +3,19 @@
 Newest first. Each release's notes are the section whose heading matches `.version`.
 A push to `main` that doesn't change `.version` is published as a pre-release `v<version>-rc-<UTC datetime>`.
 
+## v0.6.0
+
+GitHub auto-updater, faster large-file tree and data views, theme-wide WCAG AA contrast, and UI/UX polish.
+
+- Added **Check for Updates…** (Anota menu and command palette) and automatic background updates from GitHub releases (`emnopal/anota`), configurable in Settings. Downloaded disk images are host-checked, bundle-ID and `codesign` verified, and swapped in after saving every window's hot-exit session.
+- Replaced the structured `TreeViewer` outline with a virtualized table over flattened visible rows and off-main-thread filtering: 5,000-object (`~75,000`-node) JSON files mount and expand all nodes without freezing the UI, and disclosure chevrons no longer overlap row labels.
+- Capped `DataGrid` and `TreeViewer` accessibility row materialization on 500+ row tables to visible rows so macOS accessibility clients no longer stall on 50,000+ cell datasets; moved JSON Lines raw filtering off the main thread and cached rendered records.
+- Cached `highlight.js` and its `JSContext` across Markdown renders, compiled project-search replacement regexes once per pass rather than per row, and cached Quick Open / Command Palette ranking per query.
+- Calibrated the syntax and Markdown code-fence palettes so all Light, Solarized, Dark, and Midnight token pairings meet WCAG AA (4.5:1) contrast, and unified theme backgrounds across the editor, Markdown preview, tree viewer, data grid, and empty state.
+- Fixed cold background launches opening zero windows and multi-file `open -a` invocations dropping files or spawning extra untitled windows.
+- Fixed Markdown Split/Preview staying blank after switching tabs, removed extra list bullets on task checkboxes, and added HTML document landmarks.
+- Improved keyboard and VoiceOver navigation across sidebar files, horizontal/vertical tabs, toolbar controls, Find & Replace (flexible widths that no longer clip at `720x420`), Find in Files (collapsible file groups, collapsible replace row without `∅` strikethroughs during normal search, and intact `*` glob prompts), grouped Settings, Command Palette shortcut hints, and a contextual status bar.
+
 ## v0.5.1
 
 - Fixed a flaky CI timing test, renamed `.changelog` to `changelog.md`, and refreshed the README/showcase hero.

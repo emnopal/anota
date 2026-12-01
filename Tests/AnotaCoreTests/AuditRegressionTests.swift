@@ -166,3 +166,63 @@ private func fixture(_ name: String) -> URL {
     #expect(report.files.isEmpty)
     #expect(start.duration(to: .now) < .seconds(20))
 }
+
+@Test func updaterVersionComparisonAndGitHubReleaseValidation() throws {
+    let v05 = try #require(SemanticVersion("v0.5"))
+    let v050 = try #require(SemanticVersion("0.5.0"))
+    let v051 = try #require(SemanticVersion("v0.5.1"))
+    let v060rc = try #require(SemanticVersion("v0.6.0-rc-20261201101010"))
+    let v060 = try #require(SemanticVersion("v0.6.0"))
+    #expect(v05 == v050)
+    #expect(v05 < v051)
+    #expect(v051 < v060rc)
+    #expect(v060rc < v060)
+    #expect(SemanticVersion("not-a-version") == nil)
+
+    let validJSON = Data("""
+    {
+      "tag_name": "v0.6.0",
+      "draft": false,
+      "prerelease": false,
+      "html_url": "https://github.com/emnopal/anota/releases/tag/v0.6.0",
+      "body": "## What's New\\n- Automatic updates",
+      "assets": [
+        {"name": "Anota-v0.6.0-macos-x86_64.dmg", "browser_download_url": "https://github.com/emnopal/anota/releases/download/v0.6.0/Anota-v0.6.0-macos-x86_64.dmg"},
+        {"name": "Anota-v0.6.0-macos-arm64.dmg", "browser_download_url": "https://objects.githubusercontent.com/github-production-release-asset/Anota-v0.6.0-macos-arm64.dmg"}
+      ]
+    }
+    """.utf8)
+    let release = try GitHubUpdater.parseRelease(data: validJSON, arch: "arm64")
+    #expect(release.version == v060)
+    #expect(release.assetName == "Anota-v0.6.0-macos-arm64.dmg")
+    #expect(release.notes.contains("Automatic updates"))
+
+    let untrustedJSON = Data("""
+    {
+      "tag_name": "v0.6.0",
+      "draft": false,
+      "prerelease": false,
+      "html_url": "https://github.com/emnopal/anota/releases/tag/v0.6.0",
+      "assets": [
+        {"name": "Anota-v0.6.0-macos-arm64.dmg", "browser_download_url": "https://evil.example.com/Anota-v0.6.0-macos-arm64.dmg"}
+      ]
+    }
+    """.utf8)
+    #expect(throws: GitHubUpdater.Failure.untrustedURL) {
+        try GitHubUpdater.parseRelease(data: untrustedJSON, arch: "arm64")
+    }
+
+    let prereleaseJSON = Data("""
+    {"tag_name": "v0.6.0-rc-1", "draft": false, "prerelease": true, "html_url": "https://github.com/emnopal/anota/releases/tag/v0.6.0-rc-1", "assets": []}
+    """.utf8)
+    #expect(throws: GitHubUpdater.Failure.invalidResponse) {
+        try GitHubUpdater.parseRelease(data: prereleaseJSON, arch: "arm64")
+    }
+
+    let fakeBundle = FileManager.default.temporaryDirectory.appendingPathComponent("Fake-\(UUID().uuidString).app")
+    defer { try? FileManager.default.removeItem(at: fakeBundle) }
+    try FileManager.default.createDirectory(at: fakeBundle.appending(path: "Contents"), withIntermediateDirectories: true)
+    #expect(throws: GitHubUpdater.Failure.self) {
+        try GitHubUpdater.verifyBundle(at: fakeBundle)
+    }
+}

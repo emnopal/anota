@@ -5,7 +5,7 @@
 A simple, fast code editor for macOS.
 Written in Swift (SwiftUI + AppKit).
 
-> Status: **v0.5.1**. Core features work and are unit-tested. See [`changelog.md`](changelog.md).
+> Status: **v0.6.0**. Core features work and are unit-tested. See [`changelog.md`](changelog.md).
 
 [![Anota — code, notes and data in one native macOS workspace](assets/showcase/hero.png)](showcase.md)
 
@@ -189,9 +189,7 @@ Don't edit `Vendor/` or `Sources/AnotaCore/Queries/` by hand. Change `scripts/ve
 
 - **Session data:** stored locally in `~/Library/Application Support/Anota/Session/`. Delete that folder to start
   with a fresh session.
-- **Network:** Anota makes no network requests of its own. Markdown previews block remote images and document
-  JavaScript; HTTP/HTTPS links open in your browser and mailto links open in your mail app. Relative local images
-  are supported; raw HTML is displayed as text.
+- **Network:** When **Automatically check for updates** is enabled in Settings (or when you run **Anota → Check for Updates…**), Anota checks GitHub releases (`emnopal/anota`) over HTTPS and can download and verify signed `.dmg` updates in the background. It makes no other network requests. Markdown previews block remote images and document JavaScript; HTTP/HTTPS links open in your browser and mailto links open in your mail app. Relative local images are supported; raw HTML is displayed as text.
 - **Formatters:** these are your own installed tools, run only when you format (or save, with Format on Save on).
 
 ## Known limitations
