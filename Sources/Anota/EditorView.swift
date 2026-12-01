@@ -14,8 +14,8 @@ enum Theme {
         return nil
     }
 
-    static var backgroundColor: NSColor {
-        switch EditorSettings.shared.theme {
+    static func backgroundColor(for theme: String) -> NSColor {
+        switch theme {
         case "Solarized": NSColor(srgbRed: 0.99, green: 0.96, blue: 0.89, alpha: 1)
         case "Midnight": NSColor(srgbRed: 0.07, green: 0.09, blue: 0.15, alpha: 1)
         case "Light": .white
@@ -23,6 +23,8 @@ enum Theme {
         default: .textBackgroundColor
         }
     }
+
+    static var backgroundColor: NSColor { backgroundColor(for: EditorSettings.shared.theme) }
 
     static var surfaceColor: Color { Color(nsColor: backgroundColor) }
 

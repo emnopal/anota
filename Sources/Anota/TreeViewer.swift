@@ -45,6 +45,9 @@ struct TreeViewer: View {
                 expanded = Set([t.id] + (t.children ?? []).filter { ($0.children?.count ?? 0) > 0 && ($0.children?.count ?? 0) <= 100 }.map(\.id))
             }
             tree = parsed
+            if filter.trimmingCharacters(in: .whitespaces).isEmpty {
+                shown = try? parsed.get()
+            }
         }
         .task(id: FilterKey(treeReady: tree != nil, revision: buffer.revision, filter: filter)) {
             guard case .success(let root)? = tree else { shown = nil; return }
@@ -168,14 +171,14 @@ struct TreeActions {
     let edit: ((TreeItem) -> Void)?
 }
 
-private struct FlatTreeRow {
+struct FlatTreeRow {
     let item: TreeItem
     let depth: Int
     let isContainer: Bool
     let isExpanded: Bool
 }
 
-private struct TreeTableView: NSViewRepresentable {
+struct TreeTableView: NSViewRepresentable {
     let root: TreeItem
     @Binding var expanded: Set<String>
     let forceOpen: Bool
@@ -288,7 +291,7 @@ private struct TreeTableView: NSViewRepresentable {
     }
 }
 
-private final class TreeNSTableView: NSTableView {
+final class TreeNSTableView: NSTableView {
     weak var coordinator: TreeTableView.Coordinator?
 
     override func accessibilityRows() -> [any NSAccessibilityRow]? {

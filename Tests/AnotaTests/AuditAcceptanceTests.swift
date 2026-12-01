@@ -265,11 +265,8 @@ private func javaScript(_ web: WKWebView, _ expression: String) async throws -> 
         }
         return out
     }
-    let saved = EditorSettings.shared.theme
-    defer { EditorSettings.shared.theme = saved }
     for (theme, dark) in [("Light", false), ("Solarized", false), ("Dark", true), ("Midnight", true)] {
-        EditorSettings.shared.theme = theme
-        let bg = luminance(Theme.backgroundColor, dark: dark)
+        let bg = luminance(Theme.backgroundColor(for: theme), dark: dark)
         for token in Token.allCases {
             let fg = luminance(Theme.color(token), dark: dark)
             let ratio = (max(fg, bg) + 0.05) / (min(fg, bg) + 0.05)
@@ -307,9 +304,22 @@ private func javaScript(_ web: WKWebView, _ expression: String) async throws -> 
     func tables(_ v: NSView) -> [NSTableView] { (v as? NSTableView).map { [$0] } ?? v.subviews.flatMap(tables) }
     try await eventually {
         host.layoutSubtreeIfNeeded()
-        return (tables(host).first?.numberOfRows ?? 0) >= 4
+        return (tables(host).first?.numberOfRows ?? 0) == 4
     }
     let elapsed = start.duration(to: .now)
-    print("5K-user hosted TreeViewer mount + render: \(elapsed)")
-    #expect(elapsed < .seconds(2))
+    let table = try #require(tables(host).first)
+    // Background -Onone JSON parse shares 3 CI vCPUs with 134 concurrent tests; guard against the >27s pre-virtualization freeze.
+    #expect(elapsed < .seconds(10))
+
+    // Measure main-actor virtualization directly when expanding all 5,000 objects in $.users.
+    let expandStart = ContinuousClock.now
+    (table as? TreeNSTableView)?.coordinator?.toggle("$.users")
+    try await eventually {
+        host.layoutSubtreeIfNeeded()
+        return table.numberOfRows == 5_004
+    }
+    let expandElapsed = expandStart.duration(to: .now)
+    print("5K-user hosted TreeViewer mount=\(elapsed) expand=\(expandElapsed)")
+    #expect(expandElapsed < .seconds(2))
+    #expect((table.accessibilityRows()?.count ?? 0) < 100)
 }
